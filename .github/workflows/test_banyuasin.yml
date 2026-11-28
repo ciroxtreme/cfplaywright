@@ -1,19 +1,17 @@
-name: Test Target via CFPlaywright
+name: OUO Bypass - Extract Final URL
 
 on:
   workflow_dispatch:
     inputs:
-      target_url:
-        description: "URL target"
-        required: false
-        default: "https://stockx.com"
-  push:
-    branches: [ main ]
+      ouo_url:
+        description: "ouo.io URL to bypass"
+        required: true
+        default: "https://ouo.io/7fQjGb"
 
 jobs:
-  run-test:
+  bypass:
     runs-on: ubuntu-22.04
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -25,7 +23,7 @@ jobs:
 
       - name: Install Dependencies & Official Chrome
         run: |
-          pip install --no-cache-dir patchright requests pypasser numpy arkose-solver
+          pip install --no-cache-dir patchright
           if ! command -v google-chrome &> /dev/null; then
             wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
             sudo sh -c 'echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google-chrome.list'
@@ -33,23 +31,103 @@ jobs:
             sudo apt-get install -y -qq google-chrome-stable
           fi
           echo "Chrome ready: $(google-chrome --version)"
-          chmod +x bin/capture_cctv
 
-      - name: Run CFPlaywright Target Test
+      - name: Bypass OUO.io & Extract Final URL
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
-          PROXY_URL: ${{ secrets.PROXY_URL }}
-          PYTHONUNBUFFERED: "1"
+          OUO_URL: ${{ github.event.inputs.ouo_url }}
         run: |
-          TARGET_URL="${{ github.event.inputs.target_url || 'https://stockx.com' }}"
-          echo "Target URL: $TARGET_URL"
-          xvfb-run -a python -u cfplaywright.py "$TARGET_URL"
+          cat << 'SCRIPT' > bypass_ouo.py
+import os, sys, time, urllib.request
+from patchright.sync_api import sync_playwright
 
-      - name: Upload Snapshot
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+CHAT_ID = os.environ.get("CHAT_ID", "")
+OUO_URL = os.environ.get("OUO_URL", "https://ouo.io/7fQjGb")
+
+def send_tg(msg):
+    if not BOT_TOKEN or not CHAT_ID:
+        print("[TG]", msg)
+        return
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    data = {"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}
+    req = urllib.request.Request(url, data=str(data).encode())
+    try:
+        import json
+        body = json.dumps(data).encode()
+        req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=15)
+    except Exception as e:
+        print(f"TG error: {e}")
+
+final_url = None
+with sync_playwright() as p:
+    browser = p.chromium.launch(
+        channel="chrome",
+        headless=True,
+        args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
+    )
+    context = browser.new_context(
+        viewport={"width": 1280, "height": 800},
+        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    )
+    page = context.new_page()
+    
+    print(f"Opening: {OUO_URL}")
+    page.goto(OUO_URL, wait_until="networkidle", timeout=30000)
+    time.sleep(3)
+    
+    current_url = page.url
+    title = page.title()
+    print(f"After CF challenge: {current_url}")
+    print(f"Title: {title}")
+    
+    # Tunggu jika masih di ouo.io (ada captcha/ads)
+    for i in range(10):
+        cur = page.url
+        print(f"[{i}] URL: {cur}, Title: {page.title()}")
+        if "ouo.io" not in cur:
+            final_url = cur
+            break
+        # Coba klik tombol continue/skip jika ada
+        try:
+            btn = page.locator("button:has-text('Continue'), a:has-text('Skip'), #continue-btn, .btn-continue, [id*=continue]").first
+            if btn.is_visible():
+                btn.click()
+                print("Clicked continue/skip button")
+                time.sleep(2)
+        except:
+            pass
+        time.sleep(1)
+    
+    if not final_url:
+        # Ambil semua redirect links dari halaman
+        links = page.evaluate("""() => {
+            const anchors = Array.from(document.querySelectorAll("a[href]"));
+            return anchors.map(a => a.href).filter(h => !h.includes("ouo.io") && h.startsWith("http"));
+        }""")
+        print(f"Links found: {links}")
+        if links:
+            final_url = links[0]
+    
+    page.screenshot(path="ouo_screenshot.png")
+    browser.close()
+
+if final_url:
+    msg = f"\U0001f517 <b>OUO Bypass Berhasil!</b>\n\nURL Final:\n<code>{final_url}</code>"
+else:
+    msg = f"\u26a0\ufe0f OUO Bypass: URL final tidak ditemukan. Last URL: {page.url if page else 'unknown'}"
+
+print(msg)
+send_tg(msg)
+SCRIPT
+          python bypass_ouo.py
+
+      - name: Upload Screenshot
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: target-snapshot
-          path: target_screenshot.png
+          name: ouo-screenshot
+          path: ouo_screenshot.png
           if-no-files-found: ignore
