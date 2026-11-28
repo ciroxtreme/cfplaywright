@@ -1,0 +1,119 @@
+name: OUO Bypass Extractor
+
+on:
+  workflow_dispatch:
+    inputs:
+      ouo_url:
+        description: "ouo.io URL to bypass"
+        required: true
+        default: "https://ouo.io/7fQjGb"
+
+jobs:
+  bypass:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Patchright & Chrome
+        run: |
+          pip install --no-cache-dir patchright
+          wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
+          sudo sh -c 'echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google-chrome.list'
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq google-chrome-stable
+          echo "Chrome: $(google-chrome --version)"
+
+      - name: Bypass OUO
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          OUO_URL: ${{ github.event.inputs.ouo_url }}
+        run: |
+          cat << 'PYEOF2' > bypass_ouo.py
+import os, sys, time, json, urllib.request
+from patchright.sync_api import sync_playwright
+
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+CHAT_ID = os.environ.get("CHAT_ID", "")
+OUO_URL = os.environ.get("OUO_URL", "https://ouo.io/7fQjGb")
+
+def send_tg(msg):
+    if not BOT_TOKEN or not CHAT_ID:
+        print("[TG]", msg)
+        return
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    body = json.dumps({"chat_id": CHAT_ID, "text": msg}).encode()
+    req = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=15)
+        print("TG sent")
+    except Exception as e:
+        print(f"TG error: {e}")
+
+final_url = None
+last_url = OUO_URL
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(
+        channel="chrome",
+        headless=True,
+        args=["--no-sandbox","--disable-setuid-sandbox","--disable-dev-shm-usage"]
+    )
+    ctx = browser.new_context(
+        viewport={"width":1280,"height":800},
+        user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    )
+    page = ctx.new_page()
+    print(f"Navigating to: {OUO_URL}")
+    
+    try:
+        page.goto(OUO_URL, wait_until="domcontentloaded", timeout=25000)
+    except:
+        pass
+    
+    for i in range(15):
+        time.sleep(2)
+        cur = page.url
+        t = page.title()
+        print(f"[{i}] url={cur} title={t}")
+        last_url = cur
+        if "ouo.io" not in cur and cur.startswith("http"):
+            final_url = cur
+            break
+        # Klik tombol skip/continue
+        try:
+            for sel in ["#continue-btn","#btn-main","[onclick*=skip]","a[href]:not([href*=ouo]):not([href='#'])","button"]:
+                els = page.locator(sel).all()
+                for el in els:
+                    try:
+                        href = el.get_attribute("href") or ""
+                        txt = el.inner_text()
+                        print(f"  found {sel}: href={href} txt={txt[:30]}")
+                        if href and "ouo.io" not in href and href.startswith("http"):
+                            final_url = href
+                            break
+                    except:
+                        pass
+                if final_url:
+                    break
+        except:
+            pass
+        if final_url:
+            break
+    
+    page.screenshot(path="ouo_shot.png")
+    browser.close()
+
+print(f"\nFinal URL: {final_url or 'NOT FOUND'}")
+print(f"Last URL: {last_url}")
+
+if final_url:
+    msg = f"\U0001f517 OUO Bypass Berhasil!\n\nURL Final:\n{final_url}"
+else:
+    msg = f"\u26a0\ufe0f OUO Bypass: URL final tidak ditemukan.\nLast URL: {last_url}"
+
+send_tg(msg)
+PYEOF2
+          python bypass_ouo.py
